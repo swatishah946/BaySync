@@ -15,3 +15,16 @@ dump.rdb
 *.[mM][dD]
 /night-practice.ps1
 /apps/api/app/seed_night.py
+
+# Local testing and development scripts
+/apps/api/scripts/ai_live_check.py
+/apps/api/tests/conftest.py
+/apps/api/tests/test_leave_offers_briefing.py
+/apps/api/tests/test_release_12.py
+/apps/api/tests/test_scheduling_core.py
+/apps/api/tests/test_security_billing_realtime.py
+/apps/api/tests/test_workflows.py
+/scripts/bench.py
+/scripts/scenarios.py
+/tests/e2e/leave_flow.py
+/tests/e2e/smoke.py
