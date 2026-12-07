@@ -6,7 +6,10 @@ from app.db import Base
 from app import models  # noqa: F401  (register tables)
 
 config = context.config
-config.set_main_option("sqlalchemy.url", get_settings().database_url)
+config.set_main_option(
+    "sqlalchemy.url",
+    get_settings().database_url.strip().replace("%", "%%")
+)
 target_metadata = Base.metadata
 
 
