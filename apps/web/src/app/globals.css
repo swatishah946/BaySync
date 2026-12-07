@@ -1,0 +1,9 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+html { -webkit-tap-highlight-color: transparent; }
+body { @apply bg-sand-50 text-slate-800 antialiased; }
+.scroll-thin::-webkit-scrollbar { height: 8px; width: 8px; }
+.scroll-thin::-webkit-scrollbar-thumb { @apply rounded bg-slate-300; }
+.grid-bg { background-image: linear-gradient(to right, rgba(148,163,184,.25) 1px, transparent 1px); }
