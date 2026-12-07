@@ -12,3 +12,6 @@ dump.rdb
 .env.*
 !.env.example
 !.env.production.example
+*.[mM][dD]
+/night-practice.ps1
+/apps/api/app/seed_night.py
