@@ -1,0 +1,19 @@
+# One public origin: the browser only ever talks to this gateway (and, through a tunnel, to its HTTPS hostname).
+# /api/* (including the /api/ws WebSocket) -> FastAPI ; everything else -> Next.js
+:80 {
+	encode gzip
+	request_body {
+		max_size 12MB
+	}
+	handle /api/* {
+		reverse_proxy api:8000
+	}
+	handle {
+		reverse_proxy web:3000
+	}
+	header {
+		-Server
+		X-Content-Type-Options nosniff
+		Referrer-Policy strict-origin-when-cross-origin
+	}
+}
