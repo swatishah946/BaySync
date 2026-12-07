@@ -320,6 +320,7 @@ def load_practice(db: Session, *, replace: bool = False, now: dt.datetime | None
                              "isolated installation; nothing was changed.")
         if not replace:
             raise SystemExit("Practice data is already loaded. Use --replace to rebuild it (practice data only).")
+    
         reset_all(db)
     zone = timeutil.tz("Asia/Kolkata")
     now = now or timeutil.real_now()
