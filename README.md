@@ -58,26 +58,85 @@ BaySync uses real server time and displays the workshop calendar in the dealersh
 ## Architecture
 
 ```mermaid
+%%{init: {
+  "theme": "base",
+  "themeVariables": {
+    "background": "#0D1117",
+    "primaryColor": "#1E293B",
+    "primaryTextColor": "#FFFFFF",
+    "primaryBorderColor": "#64748B",
+    "lineColor": "#94A3B8",
+    "clusterBkg": "#111827",
+    "clusterBorder": "#64748B",
+    "edgeLabelBackground": "#1F2937",
+    "fontFamily": "Inter, Arial, sans-serif"
+  },
+  "flowchart": {
+    "curve": "basis",
+    "nodeSpacing": 35,
+    "rankSpacing": 50,
+    "htmlLabels": true
+  }
+}}%%
+
 flowchart LR
-  subgraph Clients
-    M[Manager]:::c
-    T[Technician]:::c
-    P[Parts counter]:::c
-    C[Customer]:::c
+
+  subgraph Clients["CLIENT WORKSPACES"]
+    direction TB
+    M["Manager"]
+    T["Technician"]
+    P["Parts Counter"]
+    C["Customer"]
   end
-  M & T & P & C -->|HTTPS + WebSocket| W[Next.js 15 web app<br/>Vercel]
-  W -->|REST /api + WSS /api/ws| A[FastAPI backend<br/>Render · Docker]
-  A --> G[Guardian rule gate]
-  A --> S[Planner: heuristic + OR-Tools CP-SAT<br/>Monte Carlo risk]
-  A --> AI[Google Gemini<br/>wording + photo findings]
-  A <--> DB[(PostgreSQL<br/>Supabase)]
-  A <--> R[(Redis Streams<br/>Render Key Value)]
-  subgraph Workers[In-process workers]
-    PL[planner] --- MO[monitor] --- RE[relay] --- NO[notifier]
+
+  W["Next.js 15 Web App<br/>Vercel"]
+  A["FastAPI Backend<br/>Render · Docker"]
+
+  M & T & P & C -->|"HTTPS + WebSocket"| W
+  W -->|"REST /api + WSS /api/ws"| A
+
+  A --> G["Guardian<br/>Rule Validation"]
+  A --> S["Planner<br/>Heuristics + OR-Tools CP-SAT<br/>Monte Carlo Risk"]
+  A --> AI["Google Gemini<br/>Wording + Photo Findings"]
+
+  A <--> DB[("PostgreSQL<br/>Supabase")]
+  A <--> R[("Redis Streams<br/>Render Key Value")]
+
+  subgraph Workers["BACKGROUND WORKERS"]
+    direction LR
+    PL["Planner"]
+    MO["Monitor"]
+    RE["Relay"]
+    NO["Notifier"]
+    PL --- MO --- RE --- NO
   end
+
   A --- Workers
-  classDef c fill:#eef,stroke:#88a
+
+  classDef client fill:#334155,stroke:#94A3B8,color:#FFFFFF,stroke-width:1.5px
+  classDef frontend fill:#6D28D9,stroke:#A78BFA,color:#FFFFFF,stroke-width:2px
+  classDef backend fill:#0F766E,stroke:#5EEAD4,color:#FFFFFF,stroke-width:2px
+  classDef guardian fill:#92400E,stroke:#FBBF24,color:#FFFFFF,stroke-width:2px
+  classDef planner fill:#075985,stroke:#38BDF8,color:#FFFFFF,stroke-width:2px
+  classDef ai fill:#9D174D,stroke:#F9A8D4,color:#FFFFFF,stroke-width:2px
+  classDef database fill:#166534,stroke:#86EFAC,color:#FFFFFF,stroke-width:2px
+  classDef redis fill:#9A3412,stroke:#FDBA74,color:#FFFFFF,stroke-width:2px
+  classDef worker fill:#374151,stroke:#9CA3AF,color:#FFFFFF,stroke-width:1.5px
+
+  class M,T,P,C client
+  class W frontend
+  class A backend
+  class G guardian
+  class S planner
+  class AI ai
+  class DB database
+  class R redis
+  class PL,MO,RE,NO worker
+
+  style Clients fill:#111827,stroke:#64748B,color:#FFFFFF,stroke-width:1.5px
+  style Workers fill:#111827,stroke:#64748B,color:#FFFFFF,stroke-width:1.5px
 ```
+
 
 ---
 
