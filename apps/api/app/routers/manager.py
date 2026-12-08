@@ -542,18 +542,61 @@ def book_on_behalf(body: BookIn, user: User = M, db: Session = Depends(get_db)):
 
 
 @router.get("/customers")
-def customers(q: str = "", user: User = M, db: Session = Depends(get_db)):
+def customers(q: str = "", limit: int = 50, user: User = M, db: Session = Depends(get_db)):
+    """Customer directory: contact details, cars, visit history and whether they can sign in to the app."""
+    from sqlalchemy import func
     qq = select(Customer).where(Customer.dealership_id == user.dealership_id)
     if q:
         like = f"%{q}%"
-        qq = qq.where(or_(Customer.name.ilike(like), Customer.phone.ilike(like), Customer.email.ilike(like)))
+        qq = qq.where(or_(Customer.name.ilike(like), Customer.phone.ilike(like), Customer.email.ilike(like),
+                          Customer.id.in_(select(Vehicle.customer_id).where(or_(
+                              Vehicle.registration.ilike(like), Vehicle.vin.ilike(like))))))
+    rows = list(db.scalars(qq.order_by(Customer.name).limit(max(1, min(limit, 500)))))
+    ids = [c.id for c in rows]
+    visits: dict[int, tuple[int, dt.date | None]] = {}
+    if ids:
+        for cid, n, last in db.execute(select(RepairOrder.customer_id, func.count(RepairOrder.id), func.max(RepairOrder.date))
+                                       .where(RepairOrder.customer_id.in_(ids)).group_by(RepairOrder.customer_id)):
+            visits[cid] = (n, last)
+    logins = {u.id: u for u in db.scalars(select(User).where(User.id.in_([c.user_id for c in rows if c.user_id])))} if ids else {}
     out = []
-    for c in db.scalars(qq.order_by(Customer.name).limit(50)):
+    for c in rows:
         vs = db.scalars(select(Vehicle).where(Vehicle.customer_id == c.id))
+        n, last = visits.get(c.id, (0, None))
+        u = logins.get(c.user_id) if c.user_id else None
         out.append({"id": c.id, "name": c.name, "phone": c.phone, "email": c.email,
+                    "has_login": bool(u and u.active), "login_email": u.email if u else None,
+                    "visits": n, "last_visit": str(last) if last else None,
                     "vehicles": [{"id": v.id, "label": f"{v.make} {v.model} ({v.registration})", "vin": v.vin,
                                   "mileage": v.mileage} for v in vs]})
     return out
+
+
+class AccountIn(BaseModel):
+    email: str = Field(pattern=r"^[^@\s]+@[^@\s]+\.[^@\s]+$", max_length=200)
+    password: str = Field(min_length=8, max_length=100)
+
+
+@router.post("/customers/{customer_id}/account")
+def give_app_access(customer_id: int, body: AccountIn, user: User = M, db: Session = Depends(get_db)):
+    """Create an app login for a customer the desk added (e.g. a walk-in). The visit history stays on the same record."""
+    from ..security import check_password_policy
+    c = scoped(db, Customer, customer_id, user)
+    if c.user_id:
+        raise HTTPException(409, "This customer can already sign in")
+    email = body.email.strip().lower()
+    check_password_policy(body.password)
+    if db.scalars(select(User).where(User.email == email)).first():
+        raise HTTPException(409, "An account with this email already exists")
+    u = User(dealership_id=c.dealership_id, email=email, role="customer", name=c.name, phone=c.phone,
+             password_hash=hash_password(body.password))
+    db.add(u)
+    db.flush()
+    c.user_id, c.email = u.id, email
+    emit(db, c.dealership_id, "customer.access_granted", actor=user, entity="customer", entity_id=c.id,
+         payload={"customer_id": c.id}, roles=("manager",), planning=False)
+    db.commit()
+    return {"id": c.id, "has_login": True, "login_email": email}
 
 
 class NewCustomer(BaseModel):
@@ -587,7 +630,9 @@ def walk_in(body: WalkInIn, user: User = M, db: Session = Depends(get_db)):
     if body.customer_id:
         c = scoped(db, Customer, body.customer_id, user)
     elif body.new_customer:
-        c = Customer(dealership_id=user.dealership_id, **body.new_customer.model_dump())
+        nc = body.new_customer
+        c = Customer(dealership_id=user.dealership_id, name=nc.name.strip(), phone=nc.phone.strip(),
+                     email=(nc.email or "").strip().lower() or None)
         db.add(c)
         db.flush()
     else:

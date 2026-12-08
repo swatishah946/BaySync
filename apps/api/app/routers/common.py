@@ -7,7 +7,7 @@ import uuid
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
-from sqlalchemy import select, update
+from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
 
 from .. import timeutil
@@ -121,6 +121,21 @@ class RegisterIn(BaseModel):
     password: str = Field(min_length=8, max_length=100)
 
 
+def _digits(phone: str | None) -> str:
+    return "".join(ch for ch in (phone or "") if ch.isdigit())[-10:]
+
+
+def _matching_desk_customer(db: Session, dealership_id: int, email: str, phone: str) -> Customer | None:
+    want = _digits(phone)
+    if len(want) < 6:
+        return None
+    for c in db.scalars(select(Customer).where(Customer.dealership_id == dealership_id, Customer.user_id.is_(None),
+                                                func.lower(Customer.email) == email).order_by(Customer.id)):
+        if _digits(c.phone) == want:
+            return c
+    return None
+
+
 @router.post("/auth/register")
 def register(body: RegisterIn, db: Session = Depends(get_db)):
     """Public registration creates CUSTOMER accounts only (no staff self-registration)."""
@@ -136,7 +151,14 @@ def register(body: RegisterIn, db: Session = Depends(get_db)):
              password_hash=hash_password(body.password))
     db.add(u)
     db.flush()
-    db.add(Customer(dealership_id=d.id, user_id=u.id, name=body.name, phone=body.phone, email=email))
+    # A walk-in added by the desk has a Customer record but no login. Link to it only when BOTH the email and
+    # the phone number match, so knowing someone's email alone never exposes their visits or car.
+    existing = _matching_desk_customer(db, d.id, email, body.phone)
+    if existing is not None:
+        existing.user_id = u.id
+        existing.email = email
+    else:
+        db.add(Customer(dealership_id=d.id, user_id=u.id, name=body.name, phone=body.phone, email=email))
     emit(db, d.id, "customer.registered", actor=u, entity="user", entity_id=u.id, payload={"user_id": u.id},
          roles=("manager",), planning=False)
     db.commit()
@@ -173,7 +195,9 @@ def meta(db: Session = Depends(get_db)):
                                                       "whatsapp": st.get("whatsapp")},
             "hours": calendar.hours_table(d), "open_now": calendar.is_open(d, now), "timezone": str(zone),
             "today": str(timeutil.local_date(now, zone)),
-            "online_payment": bool(st.get("practice"))}
+            "online_payment": bool(st.get("practice")),
+            "services": [{"name": x.name, "minutes": x.duration_min} for x in db.scalars(
+                select(ServiceCatalog).where(ServiceCatalog.dealership_id == d.id).order_by(ServiceCatalog.name).limit(24))]}
 
 
 @router.get("/health")

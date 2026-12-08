@@ -1,5 +1,6 @@
 "use client";
 import {
+  Contact,
   Bell, Boxes, CalendarClock, ChevronLeft, ChevronRight, ClipboardList, Gauge, Home, LayoutDashboard,
   LogOut, MessageSquare, Package, Receipt, ShieldAlert, Timer, UserRound, Users, Wrench, Car, CheckSquare,
   Clock3, Wallet, KeyRound,
@@ -22,6 +23,7 @@ const NAV: Record<Role, NavItem[]> = {
     { href: "/manager/board", label: "Live Workshop", icon: CalendarClock },
     { href: "/manager/appointments", label: "Appointments & ROs", icon: ClipboardList },
     { href: "/manager/recovery", label: "Recovery", icon: ShieldAlert },
+    { href: "/manager/customers", label: "Customers", icon: Contact },
     { href: "/manager/team", label: "Team & Bays", icon: Users },
     { href: "/manager/parts", label: "Parts", icon: Package },
     { href: "/manager/messages", label: "Messages", icon: MessageSquare },
