@@ -55,7 +55,10 @@ def login(body: LoginIn, request: Request, db: Session = Depends(get_db)):
     s = get_settings()
     email = body.email.strip().lower()[:200]
     ip = _client_ip(request)
-    keys = (f"tq:login:fail:e:{email}", f"tq:login:fail:ip:{ip}")
+    # In a shared demo (DEMO_MODE) many judges use the same published demo accounts: count failures per account AND
+    # address, so one person's typos cannot lock everyone else out. The per-address limit still applies to everyone.
+    ekey = f"tq:login:fail:e:{email}" + (f":{ip}" if s.demo_mode else "")
+    keys = (ekey, f"tq:login:fail:ip:{ip}")
     limits = (s.login_max_failures, s.login_max_failures * 4)
     try:
         r = _throttle()
@@ -188,8 +191,12 @@ def health(db: Session = Depends(get_db)):
             workers[n] = "ok" if v and _t.time() - float(v) < 60 else "not running"
     except Exception:  # noqa: BLE001
         redis_ok = False
-    return {"ok": True, "database": "ok", "redis": "ok" if redis_ok else "unreachable", "workers": workers,
-            "time": timeutil.real_now().isoformat()}
+    from .. import demo
+    out = {"ok": True, "database": "ok", "redis": "ok" if redis_ok else "unreachable", "workers": workers,
+           "time": timeutil.real_now().isoformat()}
+    if demo.STATUS.get("enabled"):
+        out["demo"] = {k: demo.STATUS.get(k) for k in ("state", "detail", "scenario", "checked_at")}
+    return out
 
 
 # ---------------------------------------------------------------- notifications

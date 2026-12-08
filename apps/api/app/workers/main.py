@@ -72,6 +72,9 @@ def planner_once(db) -> int:
 def monitor_once(db) -> int:
     s = get_settings()
     n = 0
+    if s.demo_mode:            # keep an upcoming practice scenario on the real calendar (gated, never raises)
+        from ..demo import maybe_refresh
+        maybe_refresh()
     for d in db.scalars(select(Dealership)):
         zone = timeutil.tz(d)
         now = timeutil.now(db, d.id)

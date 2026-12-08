@@ -122,7 +122,9 @@ def _free_start(db, did, date, tech_id, bay_ids, dur, not_before) -> tuple[int, 
 
 
 def build(db: Session, d: Dealership, *, emergency_date: dt.date | None, planned_date: dt.date,
-          example_date: dt.date) -> list[str]:
+          example_date: dt.date | None, tag: str = "") -> list[str]:
+    """tag: suffix for RO numbers / job codes, so the story can be booked again on later dates (demo refresh).
+    example_date=None: do not add another 'completed example' case."""
     from .services import leave as lsvc
     notes = []
     did = d.id
@@ -157,22 +159,22 @@ def build(db: Session, d: Dealership, *, emergency_date: dt.date | None, planned
             a2 = _free_start(db, did, emergency_date, priya.id, ev_ids, 60, a1[0] + 30)
             if a2:
                 r1, j1 = _visit(db, d, mgr, arjun, swift, oil, emergency_date, max(540, nm - 60), a1[0] + 60,
-                                "RO-2101", "J-2101", arrived=True)
+                                "RO-2101" + tag, "J-2101" + tag, arrived=True)
                 r2, j2 = _visit(db, d, mgr, neha, nexon, ev, emergency_date, max(540, nm - 30), a2[0] + 90,
-                                "RO-2102", "J-2102", arrived=True)
+                                "RO-2102" + tag, "J-2102" + tag, arrived=True)
                 _publish(db, mgr, emergency_date, [Assignment(j1.id, priya.id, a1[1], a1[0], a1[0] + 30),
                                                    Assignment(j2.id, priya.id, a2[1], a2[0], a2[0] + 60)],
                          "Practice bookings for the leave story")
                 nxt = calendar.next_open_day(d, emergency_date + dt.timedelta(days=1))
-                ev_bay_busy_10_to_11(nxt, "RO-2103", "J-2103")
+                ev_bay_busy_10_to_11(nxt, "RO-2103" + tag, "J-2103" + tag)
                 notes.append(f"Emergency story today: Arjun's oil service {a1[0] // 60:02d}:{a1[0] % 60:02d} and "
                              f"Neha's EV diagnostics {a2[0] // 60:02d}:{a2[0] % 60:02d} with Priya; on "
                              f"{nxt.strftime('%a %d %b')} the EV bay is busy 10:00–11:00. Sign in as Priya and tap "
                              f"'Unable to continue now'.")
     # ---------------------------------------------------------------- planned-leave story (future day)
-    ev_bay_busy_10_to_11(planned_date, "RO-2203", "J-2203")
-    r1, j1 = _visit(db, d, mgr, arjun, swift, oil, planned_date, 9 * 60 + 45, 12 * 60, "RO-2201", "J-2201")
-    r2, j2 = _visit(db, d, mgr, neha, nexon, ev, planned_date, 10 * 60 + 45, 13 * 60, "RO-2202", "J-2202")
+    ev_bay_busy_10_to_11(planned_date, "RO-2203" + tag, "J-2203" + tag)
+    r1, j1 = _visit(db, d, mgr, arjun, swift, oil, planned_date, 9 * 60 + 45, 12 * 60, "RO-2201" + tag, "J-2201" + tag)
+    r2, j2 = _visit(db, d, mgr, neha, nexon, ev, planned_date, 10 * 60 + 45, 13 * 60, "RO-2202" + tag, "J-2202" + tag)
     a_oil = _free_start(db, did, planned_date, priya.id, lift_ids, 30, 600)
     _publish(db, mgr, planned_date, [Assignment(j1.id, priya.id, a_oil[1], a_oil[0], a_oil[0] + 30),
                                      Assignment(j2.id, priya.id, ev_ids[0], 660, 720)],
@@ -182,6 +184,9 @@ def build(db: Session, d: Dealership, *, emergency_date: dt.date | None, planned
     notes.append(f"Planned-leave story {planned_date.strftime('%a %d %b')}: Priya requested 10:00 AM–1:00 PM "
                  "(pending). Open Overview → What needs my attention?")
     # ---------------------------------------------------------------- completed example
+    if example_date is None:
+        db.flush()
+        return notes
     db.add(Disruption(dealership_id=did, date=example_date, family="parts", source="Completed example",
                       severity="low", reason="Completed example (practice data): brake pads arrived late; the "
                                              "recovery moved one job and kept every pickup promise.",

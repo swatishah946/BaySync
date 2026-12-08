@@ -24,10 +24,10 @@ log = logging.getLogger("api")
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     s = get_settings()
-    from .seed import ensure_production_admin, init_schema, seed
-    init_schema()
-    with SessionLocal() as db:
-        ensure_production_admin(db)  # first manager from BOOTSTRAP_MANAGER_*; never touches existing data
+    from . import demo
+    # migrations (retried while the database wakes up) + DEMO_MODE practice data or the first-manager bootstrap.
+    # A genuine failure is logged and raised: the server does not start in a half-initialised state.
+    await asyncio.to_thread(demo.startup)
     hub.task = asyncio.create_task(hub.run())
     stop = None
     if s.run_workers_in_api:

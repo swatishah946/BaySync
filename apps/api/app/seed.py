@@ -168,8 +168,34 @@ def seed(db: Session, *, date: dt.date | None = None, shift: int = 0, mode: str 
             db.add(veh)
             db.flush()
             vehicles[v["key"]] = veh
+    m = {"mgr": mgr, "techs": techs, "bays": bays, "services": services, "parts": parts, "customers": customers,
+         "vehicles": vehicles}
+    # ro counters for new ROs / jobs created later
+    from .models import Counter
+    db.add(Counter(dealership_id=d.id, name="ro", value=0))
+    db.add(Counter(dealership_id=d.id, name="job", value=0))
+    db.flush()
+    book_day(db, d, m, today, shift=shift, mode=mode)
+    emit(db, d.id, "practice.loaded", actor=None, payload={"date": str(today), "mode": mode},
+         roles=("manager", "technician", "parts", "customer"), planning=False)
+    db.commit()
+    return d
+
+
+def book_day(db: Session, d: Dealership, m: dict, today: dt.date, *, shift: int = 0, mode: str = "future",
+             tag: str = "", reason: str = "Initial day plan (practice data, Guardian-validated)") -> None:
+    """Book one fictional workshop day (12 visits, parts states, Guardian-validated schedule v1) on a REAL date.
+
+    Used for the first practice day (tag="") and for later demo scenario days (tag like "-1210"), so RO numbers and
+    job codes stay unique. Never touches other dates. The caller commits."""
+    zone = timeutil.tz(d)
+    live = mode == "live"
+    X = lambda v: None if v is None else v + shift  # noqa: E731
+    mgr, techs, bays, services, parts = m["mgr"], m["techs"], m["bays"], m["services"], m["parts"]
+    customers, vehicles = m["customers"], m["vehicles"]
+    if db.get(ScheduleHead, (d.id, today)) is not None:
+        raise RuntimeError(f"{today} already has a published schedule; a practice day is only booked on an empty date")
     job_ids = {}
-    num = 0
     for ro_d in D.REPAIR_ORDERS:
         cust, veh = customers[ro_d["customer"]], vehicles[ro_d["vehicle"]]
         svcs = [services[j["service"]] for j in ro_d["jobs"]]
@@ -181,7 +207,7 @@ def seed(db: Session, *, date: dt.date | None = None, shift: int = 0, mode: str 
                            concerns=ro_d["concerns"], created_by=mgr.id)
         db.add(appt)
         db.flush()
-        ro = RepairOrder(dealership_id=d.id, number=ro_d["number"], appointment_id=appt.id, customer_id=cust.id,
+        ro = RepairOrder(dealership_id=d.id, number=ro_d["number"] + tag, appointment_id=appt.id, customer_id=cust.id,
                          vehicle_id=veh.id, date=today, status="open", expected_arrival=slot,
                          arrived_at=timeutil.from_min(X(ro_d["arrived"]), today, zone) if arrived else None,
                          verified_vin=veh.vin if arrived else None, verified_mileage=veh.mileage if arrived else None,
@@ -194,7 +220,7 @@ def seed(db: Session, *, date: dt.date | None = None, shift: int = 0, mode: str 
         for jd in ro_d["jobs"]:
             s = services[jd["service"]]
             mins = jd.get("minutes", s.duration_min)
-            job = Job(dealership_id=d.id, code=jd["code"], ro_id=ro.id, service_id=s.id, name=s.name,
+            job = Job(dealership_id=d.id, code=jd["code"] + tag, ro_id=ro.id, service_id=s.id, name=s.name,
                       required_skill=s.required_skill, min_proficiency=s.min_proficiency, certification=s.certification,
                       bay_capability=s.bay_capability, est_minutes=mins, remaining_minutes=mins,
                       priority=jd.get("priority", 3), status="unscheduled", authorized=True,
@@ -214,16 +240,13 @@ def seed(db: Session, *, date: dt.date | None = None, shift: int = 0, mode: str 
                 db.add(jp)
     db.flush()
     # reserve stocked parts for the day's work (transactional stock checks)
-    for jp in db.scalars(select(JobPart).where(JobPart.status == "needed")):
+    for jp in db.scalars(select(JobPart).where(JobPart.status == "needed",
+                                               JobPart.job_id.in_(list(job_ids.values()) or [0]))):
         p = db.get(Part, jp.part_id)
         if p.on_hand - p.reserved >= jp.qty:
             p.reserved += jp.qty
             jp.status = "reserved"
     db.flush()
-    # ro counters for new ROs / jobs created later
-    from .models import Counter
-    db.add(Counter(dealership_id=d.id, name="ro", value=0))
-    db.add(Counter(dealership_id=d.id, name="job", value=0))
     # initial published schedule v1 (validated by Guardian before publication)
     a = {}
     for code, (tk, bc, s, e) in D.INITIAL_SCHEDULE.items():
@@ -260,16 +283,50 @@ def seed(db: Session, *, date: dt.date | None = None, shift: int = 0, mode: str 
         raise RuntimeError("Seeded schedule is invalid: " + "; ".join(v.message for v in viol))
     ver = ScheduleVersion(dealership_id=d.id, date=today, version=1, assignments=state.assignments_to_json(a),
                           unassigned=unassigned, locks={}, actor_id=mgr.id,
-                          reason="Initial day plan (practice data, Guardian-validated)", diff=[], validation=[], metrics={},
+                          reason=reason, diff=[], validation=[], metrics={},
                           triggering=[])
     db.add(ver)
     db.flush()
     db.add(ScheduleHead(dealership_id=d.id, date=today, version=1, version_id=ver.id))
-    emit(db, d.id, "practice.loaded", actor=None, payload={"date": str(today), "mode": mode},
-         roles=("manager", "technician", "parts", "customer"), planning=False)
-    db.commit()
-    return d
 
+
+def workshop_maps(db: Session, d: Dealership) -> dict | None:
+    """Look up the fictional workshop's people, bays, catalogue and parts (for booking another practice day).
+    Returns None when anything the practice day needs is missing (e.g. a judge deactivated a demo customer)."""
+    sx = (d.settings or {}).get("sandbox")
+    em = (lambda e: e.replace("@", f"+{sx}@")) if sx else (lambda e: e)  # noqa: E731
+
+    def by_email(e):
+        return db.scalars(select(User).where(User.email == em(e), User.dealership_id == d.id)).first()
+
+    mgr = by_email("manager@demo.tekqubit.in")
+    techs, customers, vehicles = {}, {}, {}
+    for t in D.TECHNICIANS:
+        u = by_email(f"{t['key']}@demo.tekqubit.in")
+        tech = db.scalars(select(Technician).where(Technician.user_id == u.id)).first() if u else None
+        if tech is None:
+            return None
+        techs[t["key"]] = tech
+    for c in D.CUSTOMERS:
+        u = by_email(c["email"])
+        cust = db.scalars(select(Customer).where(Customer.user_id == u.id)).first() if u else None
+        if cust is None:
+            return None
+        customers[c["key"]] = cust
+        for v in c["vehicles"]:
+            veh = db.scalars(select(Vehicle).where(Vehicle.customer_id == cust.id,
+                                                   Vehicle.registration == v["reg"])).first()
+            if veh is None:
+                return None
+            vehicles[v["key"]] = veh
+    bays = {b.code: b for b in db.scalars(select(Bay).where(Bay.dealership_id == d.id))}
+    services = {s.code: s for s in db.scalars(select(ServiceCatalog).where(ServiceCatalog.dealership_id == d.id))}
+    parts = {p.sku: p for p in db.scalars(select(Part).where(Part.dealership_id == d.id))}
+    if (mgr is None or any(b["code"] not in bays for b in D.BAYS) or any(x["code"] not in services for x in D.SERVICES)
+            or any(p["sku"] not in parts for p in D.PARTS)):
+        return None
+    return {"mgr": mgr, "techs": techs, "bays": bays, "services": services, "parts": parts, "customers": customers,
+            "vehicles": vehicles}
 
 def ensure_production_admin(db: Session):
     s = get_settings()
@@ -305,6 +362,10 @@ def ensure_production_admin(db: Session):
     db.commit()
 
 
+class AlreadyLoaded(Exception):
+    """Practice data exists already. Not an error: startup and repeated runs keep the existing data."""
+
+
 def load_practice(db: Session, *, replace: bool = False, now: dt.datetime | None = None,
                   sandbox: str | None = None) -> str:
     """Explicit, opt-in practice data for an ISOLATED installation. Never overwrites a real dealership."""
@@ -319,8 +380,8 @@ def load_practice(db: Session, *, replace: bool = False, now: dt.datetime | None
             raise SystemExit("This database already holds a real dealership. Practice data is only for an empty, "
                              "isolated installation; nothing was changed.")
         if not replace:
-            raise SystemExit("Practice data is already loaded. Use --replace to rebuild it (practice data only).")
-    
+            raise AlreadyLoaded("Practice data is already loaded; nothing was changed. "
+                                "Use --replace to rebuild it (practice data only).")
         reset_all(db)
     zone = timeutil.tz("Asia/Kolkata")
     now = now or timeutil.real_now()
@@ -334,6 +395,9 @@ def load_practice(db: Session, *, replace: bool = False, now: dt.datetime | None
     after = calendar.next_open_day(d, (emergency or date) + dt.timedelta(days=1))
     planned = calendar.next_open_day(d, after + dt.timedelta(days=1)) if emergency else after
     notes = practice_leave.build(db, d, emergency_date=emergency, planned_date=planned, example_date=date)
+    # completion marker, written in the LAST commit: a practice dealership without it was interrupted mid-seed
+    d.settings = {**(d.settings or {}), "demo_ready": True,
+                  "demo_packs": [{"base": str(date), "story": str(planned), "tag": ""}]}
     db.commit()
     who = f" (sandbox '{sandbox}': every e-mail has +{sandbox} before the @)" if sandbox else ""
     return (f"Practice workshop loaded for {timeutil.fmt_date(date)} "
@@ -351,7 +415,12 @@ def main():
     init_schema()
     with SessionLocal() as db:
         if args.practice:
-            print(load_practice(db, replace=args.replace, sandbox=args.sandbox))
+            try:
+                print(load_practice(db, replace=args.replace, sandbox=args.sandbox))
+            except AlreadyLoaded as e:      # idempotent: a repeated run is a success, never a crash/restart loop
+                print(str(e))
+                print("Database ready.")
+                return
             sx = f"+{args.sandbox}" if args.sandbox else ""
             print(f"Practice sign-ins (fictional): manager{sx}@demo.tekqubit.in / Manager@123, "
                   f"parts{sx}@demo.tekqubit.in / Parts@123, priya{sx}@demo.tekqubit.in / Tech@123, "

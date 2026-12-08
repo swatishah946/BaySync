@@ -50,6 +50,11 @@ class Settings:
         self.no_show_grace_min = int(os.getenv("NO_SHOW_GRACE_MIN", "15"))
         self.overrun_grace_min = int(os.getenv("OVERRUN_GRACE_MIN", "5"))
         self.run_workers_in_api = _bool(os.getenv("RUN_WORKERS_IN_API"), False)
+        # Demo environment: create the fictional practice dealership automatically (empty database only) and keep
+        # an upcoming practice scenario on the real calendar. Never touches a real dealership.
+        self.demo_mode = _bool(os.getenv("DEMO_MODE"), False)
+        self.demo_reset_id = os.getenv("DEMO_RESET_ID")          # change the value once to rebuild PRACTICE data
+        self.demo_refresh_minutes = float(os.getenv("DEMO_REFRESH_MINUTES", "15"))
         self.bootstrap_manager_email = os.getenv("BOOTSTRAP_MANAGER_EMAIL")
         self.bootstrap_manager_password = os.getenv("BOOTSTRAP_MANAGER_PASSWORD")
         if self.env == "production" and (self.jwt_secret.startswith("dev-only") or len(self.jwt_secret) < 32):
