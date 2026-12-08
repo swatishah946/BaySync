@@ -84,7 +84,7 @@ def plan_practice(now: dt.datetime, zone) -> tuple[dt.date, int, str]:
 
 
 def seed(db: Session, *, date: dt.date | None = None, shift: int = 0, mode: str = "live",
-         sandbox: str | None = None) -> Dealership:
+         sandbox: str | None = None, starter: bool = False) -> Dealership:
     """Fictional practice workshop on a REAL calendar date (never changes the clock).
 
     sandbox: create an ADDITIONAL isolated practice dealership (emails get '+<sandbox>'), so a new judge can try a
@@ -94,14 +94,14 @@ def seed(db: Session, *, date: dt.date | None = None, shift: int = 0, mode: str 
         return db.scalars(select(Dealership)).first()
     em = (lambda e: e.replace("@", f"+{sandbox}@")) if sandbox else (lambda e: e)  # noqa: E731
     d = Dealership(name="Hersheys Motors – Andheri Service Centre" + (f" (sandbox {sandbox})" if sandbox else ""),
-                   timezone="Asia/Kolkata", settings={**PRACTICE_SETTINGS, "sandbox": sandbox})
+                   timezone="Asia/Kolkata", settings={**PRACTICE_SETTINGS, "sandbox": sandbox, "starter": starter})
     db.add(d)
     db.flush()
     ledger.ensure_accounts(db, d.id)
     today = date or timeutil.local_date(timeutil.real_now(), zone)
     live = mode == "live"
     X = lambda m: None if m is None else m + shift  # noqa: E731  (shift the story to the real "now")
-    if get_settings().test_clock and live:
+    if get_settings().test_clock and live and not starter:
         from .models import TestClock
         db.add(TestClock(dealership_id=d.id, anchor_real=timeutil.real_now(),
                          anchor_demo=timeutil.from_min(X(D.DEMO_START), today, zone), speed=0))
@@ -144,7 +144,8 @@ def seed(db: Session, *, date: dt.date | None = None, shift: int = 0, mode: str 
     opening = 0
     for p in D.PARTS:
         part = Part(dealership_id=d.id, sku=p["sku"], name=p["name"], unit_price_paise=p["price"] * 100,
-                    unit_cost_paise=p["cost"] * 100, on_hand=p["on_hand"], reserved=0)
+                    unit_cost_paise=p["cost"] * 100, on_hand=max(p["on_hand"], 4) if starter else p["on_hand"],
+                    reserved=0)
         db.add(part)
         db.flush()
         parts[p["sku"]] = part
@@ -156,7 +157,7 @@ def seed(db: Session, *, date: dt.date | None = None, shift: int = 0, mode: str 
                              qty_available=o["qty"], unit_price_paise=o["price"] * 100,
                              delivery_paise=o["delivery"] * 100, eta_minutes=o["eta"], reliability=o["reliability"]))
     customers, vehicles = {}, {}
-    for c in D.CUSTOMERS:
+    for c in ([] if starter else D.CUSTOMERS):
         u = user(c["email"], "customer", c["name"], c["phone"])
         cust = Customer(dealership_id=d.id, user_id=u.id, name=c["name"], phone=c["phone"], email=em(c["email"]))
         db.add(cust)
@@ -175,8 +176,13 @@ def seed(db: Session, *, date: dt.date | None = None, shift: int = 0, mode: str 
     db.add(Counter(dealership_id=d.id, name="ro", value=0))
     db.add(Counter(dealership_id=d.id, name="job", value=0))
     db.flush()
-    book_day(db, d, m, today, shift=shift, mode=mode)
-    emit(db, d.id, "practice.loaded", actor=None, payload={"date": str(today), "mode": mode},
+    if starter:     # timeless workshop only: EV services too; no customers, bookings, leave or scenarios
+        from .practice_leave import EV_CHECK, EV_DIAG, _service
+        _service(db, d.id, EV_DIAG)
+        _service(db, d.id, EV_CHECK)
+    else:
+        book_day(db, d, m, today, shift=shift, mode=mode)
+    emit(db, d.id, "practice.loaded", actor=None, payload={"date": str(today), "mode": "starter" if starter else mode},
          roles=("manager", "technician", "parts", "customer"), planning=False)
     db.commit()
     return d
@@ -367,7 +373,7 @@ class AlreadyLoaded(Exception):
 
 
 def load_practice(db: Session, *, replace: bool = False, now: dt.datetime | None = None,
-                  sandbox: str | None = None) -> str:
+                  sandbox: str | None = None, starter: bool = False) -> str:
     """Explicit, opt-in practice data for an ISOLATED installation. Never overwrites a real dealership."""
     from . import practice_leave
     from .services import calendar
@@ -385,6 +391,12 @@ def load_practice(db: Session, *, replace: bool = False, now: dt.datetime | None
         reset_all(db)
     zone = timeutil.tz("Asia/Kolkata")
     now = now or timeutil.real_now()
+    if starter:
+        d = seed(db, date=timeutil.local_date(now, zone), mode="future", sandbox=sandbox, starter=True)
+        d.settings = {**(d.settings or {}), "demo_ready": True, "demo_packs": []}
+        db.commit()
+        return ("Starter workshop created: manager, parts counter, 4 technicians, 4 bays, services and parts in "
+                "stock. No customers or bookings: create them in the app.")
     date, shift, mode = plan_practice(now, zone)
     d = seed(db, date=date, shift=shift, mode=mode, sandbox=sandbox)
     db.flush()
@@ -410,13 +422,15 @@ def main():
                                              "from BOOTSTRAP_MANAGER_*. --practice: load fictional practice data.")
     ap.add_argument("--practice", action="store_true", help="load fictional practice data (empty DB only)")
     ap.add_argument("--replace", action="store_true", help="with --practice: rebuild existing PRACTICE data")
+    ap.add_argument("--starter", action="store_true",
+                    help="with --practice: workshop set-up only (staff, bays, services, parts stock), no bookings")
     ap.add_argument("--sandbox", help="with --practice: add a separate fictional workshop, e.g. --sandbox judge2")
     args = ap.parse_args()
     init_schema()
     with SessionLocal() as db:
         if args.practice:
             try:
-                print(load_practice(db, replace=args.replace, sandbox=args.sandbox))
+                print(load_practice(db, replace=args.replace, sandbox=args.sandbox, starter=args.starter))
             except AlreadyLoaded as e:      # idempotent: a repeated run is a success, never a crash/restart loop
                 print(str(e))
                 print("Database ready.")

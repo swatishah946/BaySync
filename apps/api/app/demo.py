@@ -118,11 +118,19 @@ def _primary(db: Session) -> Dealership | None:
     return db.scalars(select(Dealership).order_by(Dealership.id)).first()
 
 
+STARTER_EMAILS = DEMO_EMAILS[:2 + len(D.TECHNICIANS)]       # manager, parts counter, technicians
+
+
+def expected_accounts(d: Dealership) -> list[str]:
+    return STARTER_EMAILS if (d.settings or {}).get("starter") else DEMO_EMAILS
+
+
 def missing_accounts(db: Session, d: Dealership) -> list[str]:
+    want = expected_accounts(d)
     rows = db.scalars(select(User.email).where(User.dealership_id == d.id, User.active.is_(True),
-                                               User.email.in_(DEMO_EMAILS))).all()
+                                               User.email.in_(want))).all()
     have = set(rows)
-    return [e for e in DEMO_EMAILS if e not in have]
+    return [e for e in want if e not in have]
 
 
 def _has_human_activity(db: Session, d: Dealership) -> bool:
@@ -171,7 +179,8 @@ def ensure_demo(now: dt.datetime | None = None) -> dict:
                                       "demo_packs": (d.settings or {}).get("demo_packs") or _legacy_packs(db, d)}
                         db.commit()
                     _set("ready", "Practice data present; existing data kept.")
-                    log.info("Demo data present (%d demo accounts active); nothing was changed.", len(DEMO_EMAILS))
+                    log.info("Demo data present (%d demo accounts active); nothing was changed.",
+                             len(expected_accounts(d)))
                     return STATUS
                 if ready or _has_human_activity(db, d):
                     _set("needs_repair", f"{len(missing)} demo account(s) missing or inactive: "
@@ -183,7 +192,7 @@ def ensure_demo(now: dt.datetime | None = None) -> dict:
                 log.warning("Interrupted practice seed detected (no activity yet): rebuilding it.")
                 reset_all(db)
             try:
-                msg = load_practice(db, now=now)
+                msg = load_practice(db, now=now, starter=s.demo_data != "full")
             except AlreadyLoaded:            # another instance finished first (cannot happen under the lock)
                 _set("ready", "Practice data present; existing data kept.")
                 return STATUS
@@ -288,6 +297,8 @@ def _refresh(db: Session, now: dt.datetime | None) -> str:
     d = _primary(db)
     if d is None or not (d.settings or {}).get("practice") or not (d.settings or {}).get("demo_ready"):
         return "not a ready practice dealership"
+    if (d.settings or {}).get("starter"):
+        return "starter workshop: no practice scenarios (bookings are made in the app)"
     zone = timeutil.tz(d)
     today = timeutil.local_date(now or timeutil.real_now(), zone)
     packs = list((d.settings or {}).get("demo_packs") or [])

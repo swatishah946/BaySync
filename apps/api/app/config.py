@@ -54,6 +54,10 @@ class Settings:
         # an upcoming practice scenario on the real calendar. Never touches a real dealership.
         self.demo_mode = _bool(os.getenv("DEMO_MODE"), False)
         self.demo_reset_id = os.getenv("DEMO_RESET_ID")          # change the value once to rebuild PRACTICE data
+        # DEMO_DATA=starter (default): workshop set-up only — manager, parts counter, technicians, bays, services,
+        #   parts in stock; no customers, bookings or scenarios (nothing that can go stale).
+        # DEMO_DATA=full: the full practice story (bookings, Priya's leave request, rolling scenario days).
+        self.demo_data = (os.getenv("DEMO_DATA") or "starter").strip().lower()
         self.demo_refresh_minutes = float(os.getenv("DEMO_REFRESH_MINUTES", "15"))
         # DEMO_MODE: fictional practice customers' cars arrive at their booked time (no flood of no-show cases)
         self.demo_simulate_arrivals = _bool(os.getenv("DEMO_SIMULATE_ARRIVALS"), True)
