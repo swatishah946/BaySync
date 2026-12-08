@@ -128,6 +128,9 @@ def _create_ro_with_jobs(db, did, *, customer: Customer, vehicle: Vehicle, servi
                          date: dt.date, expected_arrival: dt.datetime, promised: dt.datetime | None, waiting: bool,
                          concerns: str | None, priority: int, appointment: Appointment | None) -> RepairOrder:
     n = next_number(db, did, "ro")
+    while db.scalar(select(RepairOrder.id).where(RepairOrder.dealership_id == did,
+                                                 RepairOrder.number == f"RO-{2000 + n}")) is not None:
+        n = next_number(db, did, "ro")     # never collide with practice-data numbers (e.g. RO-2101)
     ro = RepairOrder(dealership_id=did, number=f"RO-{2000 + n}", appointment_id=appointment.id if appointment else None,
                      customer_id=customer.id, vehicle_id=vehicle.id, date=date, expected_arrival=expected_arrival,
                      promised_pickup=promised, waiting=waiting, concerns=concerns)
@@ -136,6 +139,8 @@ def _create_ro_with_jobs(db, did, *, customer: Customer, vehicle: Vehicle, servi
     prev = None
     for s in services:
         jn = next_number(db, did, "job")
+        while db.scalar(select(Job.id).where(Job.dealership_id == did, Job.code == f"J-{200 + jn}")) is not None:
+            jn = next_number(db, did, "job")
         job = Job(dealership_id=did, code=f"J-{200 + jn}", ro_id=ro.id, service_id=s.id, name=s.name,
                   required_skill=s.required_skill, min_proficiency=s.min_proficiency, certification=s.certification,
                   bay_capability=s.bay_capability, est_minutes=s.duration_min, remaining_minutes=s.duration_min,
@@ -286,6 +291,10 @@ def cancel(db, user, appt: Appointment, reason: str):
                 j.status, j.defer_reason = "deferred", f"Appointment cancelled: {reason}"
                 j.revision += 1
                 _release_job_parts(db, j)
+        ns = dsvc.open_for(db, ro.dealership_id, condition_key=f"noshow:{ro.id}")
+        if ns is not None:     # the "has the car arrived?" question is answered: the visit is cancelled
+            dsvc.close(db, ns, kind="handled", label="Visit cancelled",
+                       resolution=f"Appointment cancelled by {user.name}: {reason}", actor=user)
         dsvc.raise_(db, dealership_id=appt.dealership_id, date=ro.date, family="appointment",
                     source=f"Cancellation {ro.number}", reason=f"Appointment cancelled ({reason}); capacity freed",
                     condition_key=f"cancel:{appt.id}", severity="low", entity={"ro_id": ro.id, "opportunity": True},
@@ -468,6 +477,7 @@ def confirm_no_show(db, user, ro: RepairOrder, note: str):
         d.status = "detected"
         d.outcome = {"kind": "analyzing"}
         d.reason = f"No-show confirmed for {ro.number}: slot freed – {note}"
+        d.owner, d.next_action = "manager", None   # the arrival question is answered; only the freed slot remains
         d.updated_at = dt.datetime.now(dt.timezone.utc)
         d.facts = list(d.facts or []) + [{"event_id": str(ev.id), "type": ev.type, "reason": "No-show confirmed"}]
     else:

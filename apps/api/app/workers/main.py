@@ -111,6 +111,10 @@ def monitor_once(db) -> int:
                                "with no update; assuming 15 more minutes (system estimate)",
                         condition_key=key, severity="medium", entity={"job_id": j.id}, fact=ev)
             n += 1
+        # 1b) DEMO_MODE: fictional practice customers arrive on time (never judges' own bookings)
+        if s.demo_mode:
+            from ..demo import simulate_arrivals
+            n += simulate_arrivals(db, d, now, date)
         # 2) suspected no-show (only for TODAY's visits; viewing another date never triggers anything)
         for ro in db.scalars(select(RepairOrder).where(RepairOrder.dealership_id == d.id, RepairOrder.date == date,
                                                        RepairOrder.arrived_at.is_(None),
@@ -132,13 +136,27 @@ def monitor_once(db) -> int:
         # 2a) expiring slot holds
         from ..services import offers as _offers
         n += _offers.expire_due(db)
-        # 2b) reconcile: an open overdue-arrival case can never contradict a recorded arrival
+        # 2b) reconcile: an open overdue-arrival case can never contradict what the desk already recorded
+        #     (arrival, cancellation, confirmed no-show, or the visit moved to another day)
         for dd, ro in db.execute(select(Disruption, RepairOrder).join(
                 RepairOrder, Disruption.condition_key == func.concat("noshow:", RepairOrder.id))
-                .where(Disruption.dealership_id == d.id, Disruption.status.in_(dsvc.OPEN),
-                       RepairOrder.arrived_at.is_not(None))):
-            dsvc.close(db, dd, kind="handled", label=f"Vehicle arrived at {timeutil.fmt_time(ro.arrived_at, zone)}",
-                       resolution="Reconciled: the vehicle is recorded as arrived")
+                .where(Disruption.dealership_id == d.id, Disruption.status.in_(dsvc.OPEN))):
+            if ro.arrived_at is not None and ro.status != "cancelled":
+                label = f"Vehicle arrived at {timeutil.fmt_time(ro.arrived_at, zone)}"
+                why = "Reconciled: the vehicle is recorded as arrived"
+            elif ro.status in ("cancelled", "closed", "invoiced") and dd.status in ("needs_intervention",
+                                                                                   "awaiting_decision"):
+                # a confirmed no-show first re-checks the freed slot (detected/analyzing/plans_ready); once that
+                # check is over, the arrival question is answered and the case must not stay open
+                noshow = (ro.close_reason or "").startswith("No-show")
+                label = "No-show recorded" if noshow else "Visit cancelled"
+                why = f"Reconciled: {ro.close_reason or label}"
+            elif ro.date != dd.date:
+                label = f"Visit moved to {timeutil.fmt_date(ro.date)}"
+                why = "Reconciled: the visit was rebooked on another day"
+            else:
+                continue
+            dsvc.close(db, dd, kind="handled", label=label, resolution=why)
         # 3) parts ETA passed but not received: a PARTS COUNTER task (does not by itself replan)
         for jp, j in db.execute(select(JobPart, Job).join(Job, Job.id == JobPart.job_id)
                                 .join(RepairOrder, RepairOrder.id == Job.ro_id)

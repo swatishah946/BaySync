@@ -87,7 +87,8 @@ def find_slots(db: Session, ro: RepairOrder, *, from_date: dt.date | None = None
                                                     SlotOffer.ro_id != ro.id)):
             for p in o.plan:   # other customers' live holds
                 occ.add(Assignment(-o.id, int(p["tech_id"]), int(p["bay_id"]), p["start"], p["end"]), -o.ro_id)
-        lb0 = max(hours[0], snap.now if date == today else 0, not_before_min or 0)
+        # "not before" is a time on the FIRST day searched; later days start at opening time
+        lb0 = max(hours[0], snap.now if date == today else 0, (not_before_min or 0) if date == start_date else 0)
         if date == ro.date and ro.arrived_at is None and ro.expected_arrival:
             lb0 = max(lb0, timeutil.to_min(ro.expected_arrival, date, zone))
         specs, day_block = [], None

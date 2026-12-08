@@ -254,6 +254,34 @@ def _release_stale_reservations(db: Session, d: Dealership, today: dt.date) -> i
     return len(rows)
 
 
+def restock_for_day(db: Session, d: Dealership, tag: str) -> int:
+    """Practice only: make sure the fictional parts shelf can cover one more practice day (judges may have used the
+    stock). Recorded as a stock receipt at cost in the ledger, like the opening inventory."""
+    from .services import ledger
+    need: dict[str, int] = {}
+    svc = {x["code"]: x for x in D.SERVICES}
+    for ro_d in D.REPAIR_ORDERS:
+        for jd in ro_d["jobs"]:
+            if jd["code"] in D.JOB_PART_STATE:
+                continue                                   # that part is on order in the story (not from the shelf)
+            for sku, qty in (jd.get("parts_override") or svc[jd["service"]]["parts"]):
+                need[sku] = need.get(sku, 0) + qty
+    cost = 0
+    for sku, qty in need.items():
+        p = db.scalars(select(Part).where(Part.dealership_id == d.id, Part.sku == sku).with_for_update()).first()
+        if p is None:
+            continue
+        short = qty - (p.on_hand - p.reserved)
+        if short > 0:
+            p.on_hand += short
+            cost += short * p.unit_cost_paise
+    if cost:
+        ledger.post(db, d.id, source_type="opening", source_id=None, source_ref=f"PRACTICE-RESTOCK{tag}",
+                    memo="Practice data: fictional stock top-up for a new scenario day",
+                    lines=[("1200", cost, 0), ("3000", 0, cost)])
+    return cost
+
+
 def _refresh(db: Session, now: dt.datetime | None) -> str:
     from . import practice_leave
     from .seed import book_day, workshop_maps
@@ -279,6 +307,7 @@ def _refresh(db: Session, now: dt.datetime | None) -> str:
                                               RepairOrder.number == "RO-1042" + tag)) is not None:
         return "scenario already booked"
     released = _release_stale_reservations(db, d, today)
+    restock_for_day(db, d, tag)
     book_day(db, d, m, base, mode="future", tag=tag,
              reason="Demo scenario day (practice data, Guardian-validated)")
     db.flush()
@@ -315,6 +344,65 @@ def refresh_scenarios(now: dt.datetime | None = None, *, blocking: bool = False)
         log.warning("Demo scenario refresh skipped: %s", _safe(e))
         return f"refresh failed: {_safe(e)}"
     return res if got else "another instance is refreshing"
+
+
+# --------------------------------------------------------------------------------------------- simulated arrivals
+import re as _re
+
+_PRACTICE_RO = {r["number"] for r in D.REPAIR_ORDERS} | {"RO-2101", "RO-2102", "RO-2103", "RO-2201", "RO-2202",
+                                                          "RO-2203"}
+_RO_RX = _re.compile(r"^(RO-\d{4})(-\d{6})?$")
+
+
+def is_practice_visit(number: str | None) -> bool:
+    m = _RO_RX.match(number or "")
+    return bool(m) and m.group(1) in _PRACTICE_RO
+
+
+def simulate_arrivals(db: Session, d: Dealership, now: dt.datetime, date: dt.date) -> int:
+    """DEMO_MODE only. The practice customers are fictional and cannot check themselves in, so on a scenario day
+    their cars "arrive" at the booked time (recorded as a simulated check-in with the vehicle's own VIN and
+    mileage). Without this, every fictional booking turns into a no-show case once its time passes and nobody is at
+    the service desk. Judges' own bookings, cancelled visits and recorded no-shows are never touched."""
+    from .events import emit
+    from .models import Vehicle
+    s = get_settings()
+    if not (s.demo_mode and s.demo_simulate_arrivals and (d.settings or {}).get("practice")):
+        return 0
+    zone = timeutil.tz(d)
+    n = 0
+    for ro in db.scalars(select(RepairOrder).where(RepairOrder.dealership_id == d.id, RepairOrder.date == date,
+                                                   RepairOrder.arrived_at.is_(None), RepairOrder.status == "open",
+                                                   RepairOrder.expected_arrival.is_not(None),
+                                                   RepairOrder.expected_arrival <= now).with_for_update(
+                                                       skip_locked=True)):
+        if not is_practice_visit(ro.number):
+            continue
+        from .models import Disruption, SlotOffer
+        if db.scalar(select(SlotOffer.id).where(SlotOffer.ro_id == ro.id).limit(1)) is not None:
+            continue                       # someone already offered this customer another time: leave it to them
+        handled = db.scalar(select(Disruption.id).where(Disruption.condition_key == f"noshow:{ro.id}",
+                                                         Disruption.owner != "desk").limit(1))
+        if handled is not None:
+            continue                       # a person took over the arrival question for this visit
+        appt = db.get(Appointment, ro.appointment_id) if ro.appointment_id else None
+        if appt is not None and appt.status not in ("booked", "confirmed", "prechecked"):
+            continue
+        v = db.get(Vehicle, ro.vehicle_id)
+        ro.arrived_at = ro.expected_arrival
+        ro.verified_vin, ro.verified_mileage, ro.verification_status = v.vin, v.mileage, "ok"
+        ro.checkin_evidence = {**(ro.checkin_evidence or {}), "mileage_source": "simulated (practice data)",
+                               "recorded_by": "Practice data: fictional customer arrived on time",
+                               "at": ro.expected_arrival.isoformat()}
+        ro.revision += 1
+        if appt is not None:
+            appt.status = "arrived"
+            appt.revision += 1
+        emit(db, d.id, "vehicle.arrived", entity="repair_order", entity_id=ro.id, entity_revision=ro.revision,
+             payload={"ro_id": ro.id, "ro": ro.number, "at": timeutil.fmt_time(ro.expected_arrival, zone),
+                      "simulated": True}, roles=("manager", "technician", "parts"), planning=False)
+        n += 1
+    return n
 
 
 def maybe_refresh(now: dt.datetime | None = None) -> None:

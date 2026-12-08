@@ -55,6 +55,8 @@ class Settings:
         self.demo_mode = _bool(os.getenv("DEMO_MODE"), False)
         self.demo_reset_id = os.getenv("DEMO_RESET_ID")          # change the value once to rebuild PRACTICE data
         self.demo_refresh_minutes = float(os.getenv("DEMO_REFRESH_MINUTES", "15"))
+        # DEMO_MODE: fictional practice customers' cars arrive at their booked time (no flood of no-show cases)
+        self.demo_simulate_arrivals = _bool(os.getenv("DEMO_SIMULATE_ARRIVALS"), True)
         self.bootstrap_manager_email = os.getenv("BOOTSTRAP_MANAGER_EMAIL")
         self.bootstrap_manager_password = os.getenv("BOOTSTRAP_MANAGER_PASSWORD")
         if self.env == "production" and (self.jwt_secret.startswith("dev-only") or len(self.jwt_secret) < 32):
