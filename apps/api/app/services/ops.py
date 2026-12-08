@@ -61,21 +61,26 @@ def published_assignment(db: Session, job: Job):
 
 
 # ----------------------------------------------------------------------------- booking & capacity
-SLOT_STEP = 30
-SLOT_FIRST, SLOT_LAST = 9 * 60, 16 * 60
-SLOT_DROPOFFS = 2       # max vehicle drop-offs per 30-minute slot
+SLOT_STEP = 15          # drop-off times are offered every 15 minutes across opening hours
+SLOT_LEAD_MIN = 15      # earliest same-day drop-off: this many minutes from now
+SLOT_DROPOFFS = 2       # max vehicle drop-offs per slot (service-desk check-in capacity)
 CAPACITY_FACTOR = 0.85  # bookable share of qualified productive minutes
 
 
-def _qualified_minutes(db, did, skill, minprof, cert) -> int:
+def _qualified_techs(db, did, s) -> list[Technician]:
+    return [t for t in db.scalars(select(Technician).where(Technician.dealership_id == did, Technician.active.is_(True)))
+            if int((t.skills or {}).get(s.required_skill, 0)) >= s.min_proficiency
+            and (not s.certification or s.certification in (t.certifications or []))]
+
+
+def _qualified_minutes(techs: list[Technician], after_min: int = 0) -> int:
+    """Productive shift minutes of the qualified technicians, counting only time after `after_min` (for today)."""
     total = 0
-    for t in db.scalars(select(Technician).where(Technician.dealership_id == did, Technician.active.is_(True))):
-        if int((t.skills or {}).get(skill, 0)) < minprof or (cert and cert not in (t.certifications or [])):
-            continue
-        w = [(t.shift_start, t.shift_end)]
+    for t in techs:
+        w = [(max(t.shift_start, after_min), t.shift_end)]
         if t.break_start is not None:
             w = subtract(w, (t.break_start, t.break_end))
-        total += sum(e - s for s, e in w)
+        total += sum(max(0, e - s) for s, e in w)
     return total
 
 
@@ -86,41 +91,74 @@ def _booked_skill_minutes(db, did, date, skill) -> int:
     return int(db.scalar(q) or 0)
 
 
+def pickup_estimate(slot_start: dt.datetime, total_min: int, waiting: bool,
+                    closes: dt.datetime | None = None) -> dt.datetime:
+    """Provisional pickup promised at booking; the planner refines it once the job is placed on a technician.
+    The buffer never pushes the promise past closing time (the work itself always fits before closing)."""
+    t = slot_start + dt.timedelta(minutes=total_min + (30 if waiting else 60))
+    if closes is not None:
+        t = max(slot_start + dt.timedelta(minutes=total_min), min(t, closes))
+    return t
+
+
+def calendar_close(db, did, date) -> int:
+    from . import calendar
+    return calendar.day_hours(db.get(Dealership, did), date)[1]
+
+
 def available_slots(db: Session, did: int, date: dt.date, service_ids: list[int]) -> list[dict]:
+    """Drop-off times for a date. The customer chooses when to bring the car; the workshop works out the pickup.
+
+    A time is offered when the work can still finish within opening hours that day, a qualified technician's shift
+    covers it, the day still has qualified capacity, and the check-in desk is not full for that time."""
     zone = _zone(db, did)
     now = _now(db, did)
     services = [db.get(ServiceCatalog, i) for i in service_ids]
     if not services or any(s is None or s.dealership_id != did for s in services):
         raise HTTPException(422, "Unknown service")
-    feasible_day = True
-    reasons = []
-    for s in services:
-        cap = _qualified_minutes(db, did, s.required_skill, s.min_proficiency, s.certification) * CAPACITY_FACTOR
-        booked = _booked_skill_minutes(db, did, date, s.required_skill)
-        if booked + s.duration_min > cap:
-            feasible_day = False
-            reasons.append(f"No remaining {s.required_skill} capacity on this date")
-    counts = dict(db.execute(select(Appointment.slot_start, func.count()).where(
-        Appointment.dealership_id == did, Appointment.date == date,
-        Appointment.status.notin_(["cancelled", "no_show"])).group_by(Appointment.slot_start)).all())
     from . import calendar
     hours = calendar.day_hours(db.get(Dealership, did), date)
     if hours is None:
         return [{"start": None, "label": "Closed", "available": False, "remaining": 0,
                  "reason": "The workshop is closed on this date"}]
-    first = max(SLOT_FIRST, hours[0])
-    last = min(SLOT_LAST, hours[1] - max(s.duration_min for s in services))
+    today = timeutil.local_date(now, zone)
+    now_min = timeutil.to_min(now, date, zone) if date == today else 0
+    total_min = sum(s.duration_min for s in services)
+    techs = {s.id: _qualified_techs(db, did, s) for s in services}
+    day_reason = None
+    for s in services:
+        if not techs[s.id]:
+            day_reason = f"No technician is qualified for {s.name}"
+            break
+        cap = _qualified_minutes(techs[s.id], now_min) * CAPACITY_FACTOR
+        if _booked_skill_minutes(db, did, date, s.required_skill) + s.duration_min > cap:
+            day_reason = f"Fully booked for {s.name} on this date"
+            break
+    counts = dict(db.execute(select(Appointment.slot_start, func.count()).where(
+        Appointment.dealership_id == did, Appointment.date == date,
+        Appointment.status.notin_(["cancelled", "no_show"])).group_by(Appointment.slot_start)).all())
+    closes = timeutil.from_min(hours[1], date, zone)
+    first = hours[0] + (-hours[0]) % SLOT_STEP
+    last = hours[1] - total_min          # the work must fit before closing
     out = []
-    for m in range(first - (first - SLOT_FIRST) % SLOT_STEP if first >= SLOT_FIRST else first, last + 1, SLOT_STEP):
-        if m < hours[0]:
-            continue
+    for m in range(first, last + 1, SLOT_STEP):
         t = timeutil.from_min(m, date, zone)
         used = counts.get(t, 0)
-        ok = feasible_day and used < SLOT_DROPOFFS and t > now + dt.timedelta(minutes=30)
+        reason = day_reason
+        if reason is None and t < now + dt.timedelta(minutes=SLOT_LEAD_MIN):
+            reason = "This time has passed"
+        if reason is None:
+            for s in services:
+                if not any(tc.shift_start <= m and tc.shift_end >= m + s.duration_min for tc in techs[s.id]):
+                    reason = f"No qualified technician on shift for {s.name} at this time"
+                    break
+        if reason is None and used >= SLOT_DROPOFFS:
+            reason = "Drop-off desk full at this time"
+        ok = reason is None
         out.append({"start": t.isoformat(), "label": fmt_min(m), "available": ok,
-                    "remaining": max(0, SLOT_DROPOFFS - used) if feasible_day else 0,
-                    "reason": None if ok else (reasons[0] if reasons else ("Slot full" if used >= SLOT_DROPOFFS
-                                                                           else "Too soon"))})
+                    "remaining": max(0, SLOT_DROPOFFS - used) if ok else 0, "reason": reason,
+                    "pickup_label": timeutil.fmt_time(pickup_estimate(t, total_min, False, closes), zone),
+                    "pickup_label_waiting": timeutil.fmt_time(pickup_estimate(t, total_min, True, closes), zone)})
     return out
 
 
@@ -182,7 +220,8 @@ def book(db: Session, user: User, *, customer: Customer, vehicle_id: int, servic
         raise HTTPException(409, f"Slot no longer available: {(match or {}).get('reason', 'invalid slot')}")
     services = [db.get(ServiceCatalog, i) for i in service_ids]
     total_min = sum(s.duration_min for s in services)
-    promised = slot_start + dt.timedelta(minutes=total_min + (60 if not waiting else 30))
+    promised = pickup_estimate(
+        slot_start, total_min, waiting, timeutil.from_min(calendar_close(db, did, date), date, zone))
     est = estimate_paise(db, services)
     appt = Appointment(dealership_id=did, customer_id=customer.id, vehicle_id=vehicle.id, service_ids=service_ids,
                        date=date, slot_start=slot_start, status="booked", waiting=waiting, priority=priority,
