@@ -7,6 +7,10 @@
 
 [Open the BaySync application](https://bay-sync.vercel.app/) · [Check API and worker health](https://baysync.onrender.com/api/health)
 
+## Project Demo
+
+**[Demo Video](https://drive.google.com/file/d/17lp8BIG7QVGSN2GXXimMUnLhL2O2_VYL/view)**
+
 ## The problem
 
 A dealership may start the day with every technician and bay assigned. Then a technician requests leave, a replacement part arrives late, or an inspection reveals an additional repair. Moving one job can affect several vehicles and the pickup times already communicated to customers.
