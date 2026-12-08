@@ -1,5 +1,5 @@
 "use client";
-import { BellRing, CalendarPlus, Camera, CarFront, CheckCircle2, Clock, MapPin, Phone, Search, ShieldCheck, Sparkles, UserCog, Wrench } from "lucide-react";
+import { BellRing, CalendarPlus, Camera, CarFront, CheckCircle2, Clock, MapPin, Phone, Search, Radio, ShieldCheck, Sparkles, UserCog, Users, Zap, CalendarClock } from "lucide-react";
 import Link from "next/link";
 import { useEffect, useState } from "react";
 import { api, getUser, homeFor } from "@/lib/api";
@@ -19,8 +19,15 @@ const PROMISES = [
   { icon: ShieldCheck, title: "Nothing extra without your yes", body: "Additional repairs are sent to you with photos and a price. Work starts only after you approve." },
   { icon: Clock, title: "Less waiting at the desk", body: "Your history, cars and bills stay in one place, so check-in and pickup take minutes." },
 ];
+const FEATURES = [
+  { icon: CalendarClock, title: "Smart scheduling", body: "Every job is matched to a technician with the right skills and certifications and a bay with the right equipment, within shifts and breaks." },
+  { icon: Zap, title: "Instant recovery plans", body: "A late part, a no-show, a walk-in or a technician on leave triggers new plans in seconds, built by an OR-Tools optimiser." },
+  { icon: ShieldCheck, title: "Rule-checked decisions", body: "A Guardian rule gate rejects any plan that breaks a hard rule, and a risk simulation shows each plan's chance of finishing on time." },
+  { icon: Sparkles, title: "AI explanations with Gemini", body: "Plain-language briefings for the manager, photo findings for technicians and a chat about the visit for customers, always checked against real data." },
+  { icon: Users, title: "People stay in control", body: "Managers approve or undo plans, and customers accept or decline new times from their phone. Every action is recorded." },
+  { icon: Radio, title: "Live on every screen", body: "Manager, technician, parts counter and customer see the same up-to-date picture the moment anything changes." },
+];
 const DAY_NAMES = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
-const fmtDur = (m: number) => m >= 60 ? `${Math.floor(m / 60)} h${m % 60 ? ` ${m % 60} min` : ""}` : `${m} min`;
 
 export default function Home() {
   const [m, setM] = useState<Meta | null>(null);
@@ -104,12 +111,19 @@ export default function Home() {
             </div>
           ))}
         </section>
-        {services.length > 0 && <section className="mt-8 rounded-xl border bg-white p-5">
-          <h2 className="flex items-center gap-2 font-semibold text-slate-800"><Wrench className="h-4 w-4 text-brand-600" />Services we offer</h2>
-          <ul className="mt-3 grid gap-x-6 gap-y-1.5 text-sm sm:grid-cols-2 lg:grid-cols-3">
-            {services.map((x) => <li key={x.name} className="flex justify-between border-b border-dashed border-slate-200 pb-1.5"><span className="text-slate-700">{x.name}</span><span className="text-slate-500">about {fmtDur(x.minutes)}</span></li>)}
-          </ul>
-        </section>}
+        <section className="mt-10 overflow-hidden rounded-2xl bg-brand-900 p-6 text-white sm:p-8">
+          <p className="text-xs font-medium uppercase tracking-wide text-brand-200">What powers BaySync</p>
+          <h2 className="mt-1 text-2xl font-semibold">A workshop that replans itself in seconds</h2>
+          <div className="mt-6 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+            {FEATURES.map((f) => (
+              <div key={f.title} className="rounded-xl bg-brand-800 p-4">
+                <f.icon className="h-5 w-5 text-brand-200" />
+                <div className="mt-3 font-semibold">{f.title}</div>
+                <p className="mt-1 text-sm leading-relaxed text-brand-100">{f.body}</p>
+              </div>
+            ))}
+          </div>
+        </section>
         <p className="mt-6 text-sm text-slate-600">New here? <Link href="/register" className="font-medium text-brand-700 hover:underline">Create an account</Link> to book online.</p>
         <div className="mt-10 grid gap-4 sm:grid-cols-2">
           <section className="rounded-xl border bg-white p-5">
